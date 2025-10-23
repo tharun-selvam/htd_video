@@ -3,3 +3,9 @@ __pycache__/
 *.pyc
 htd/
 model/
+*.mp4
+*.json
+*.log
+*.png
+*.csv
+*_report.txt

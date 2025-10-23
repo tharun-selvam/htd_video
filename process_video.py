@@ -10,6 +10,7 @@ import signal
 import sys
 import psutil
 import time
+import csv
 from sklearn.manifold import TSNE
 from torchvision.models import resnet50, ResNet50_Weights
 from scenedetect import VideoManager, SceneManager
@@ -642,6 +643,133 @@ def _collect_leaf_nodes(node, leaf_list):
             _collect_leaf_nodes(node.right_child, leaf_list)
 
 
+def create_detailed_report(all_scene_trees, scene_list, fps, output_dir="out_clips"):
+    """
+    Creates a detailed CSV and text report of all leaf nodes with their variance scores.
+
+    Args:
+        all_scene_trees: List of tree root nodes for each scene
+        scene_list: List of scene boundaries from PySceneDetect
+        fps: Frames per second of the video
+        output_dir: Directory to save reports
+    """
+    print(f"\n[INFO] Creating detailed leaf node reports...")
+
+    # Collect all leaf node data
+    leaf_data = []
+
+    for scene_idx, (tree_root, (start_time, end_time)) in enumerate(zip(all_scene_trees, scene_list)):
+        if tree_root is None:
+            continue
+
+        scene_start_frame = start_time.get_frames()
+        scene_end_frame = end_time.get_frames()
+
+        # Collect leaf nodes
+        leaf_nodes = []
+        _collect_leaf_nodes(tree_root, leaf_nodes)
+
+        for leaf in leaf_nodes:
+            leaf_duration = (leaf.end_frame - leaf.start_frame) / fps
+            leaf_start_time = leaf.start_frame / fps
+            leaf_end_time = leaf.end_frame / fps
+
+            leaf_info = {
+                'scene_number': scene_idx + 1,
+                'node_id': leaf.node_id,
+                'start_frame': leaf.start_frame,
+                'end_frame': leaf.end_frame,
+                'frame_count': leaf.end_frame - leaf.start_frame,
+                'start_time_seconds': leaf_start_time,
+                'end_time_seconds': leaf_end_time,
+                'duration_seconds': leaf_duration,
+                'variance_score': leaf.variance_score if leaf.variance_score is not None else 0.0,
+                'is_complex': leaf.is_complex,
+                'complexity_label': 'COMPLEX' if leaf.is_complex else 'simple'
+            }
+            leaf_data.append(leaf_info)
+
+    # Sort by start frame for chronological order
+    leaf_data.sort(key=lambda x: x['start_frame'])
+
+    # Create CSV report
+    csv_path = os.path.join(output_dir, "leaf_nodes_detailed_report.csv")
+    with open(csv_path, 'w', newline='') as csvfile:
+        fieldnames = ['scene_number', 'node_id', 'start_frame', 'end_frame', 'frame_count',
+                     'start_time_seconds', 'end_time_seconds', 'duration_seconds',
+                     'variance_score', 'is_complex', 'complexity_label']
+        writer = csv.DictWriter(csvfile, fieldnames=fieldnames)
+
+        writer.writeheader()
+        for leaf in leaf_data:
+            writer.writerow(leaf)
+
+    print(f"  -> Saved CSV report to: {csv_path}")
+
+    # Create formatted text report
+    txt_path = os.path.join(output_dir, "leaf_nodes_detailed_report.txt")
+    with open(txt_path, 'w') as txtfile:
+        txtfile.write("=" * 80 + "\n")
+        txtfile.write("HTD PIPELINE - DETAILED LEAF NODES REPORT\n")
+        txtfile.write("=" * 80 + "\n\n")
+
+        # Summary statistics
+        total_nodes = len(leaf_data)
+        complex_nodes = sum(1 for leaf in leaf_data if leaf['is_complex'])
+        simple_nodes = total_nodes - complex_nodes
+
+        txtfile.write(f"SUMMARY STATISTICS:\n")
+        txtfile.write(f"  Total leaf nodes: {total_nodes}\n")
+        txtfile.write(f"  Complex nodes: {complex_nodes} ({complex_nodes/total_nodes*100:.1f}%)\n")
+        txtfile.write(f"  Simple nodes: {simple_nodes} ({simple_nodes/total_nodes*100:.1f}%)\n")
+        txtfile.write(f"  Video FPS: {fps:.2f}\n\n")
+
+        if leaf_data:
+            avg_variance = sum(leaf['variance_score'] for leaf in leaf_data) / len(leaf_data)
+            max_variance = max(leaf['variance_score'] for leaf in leaf_data)
+            min_variance = min(leaf['variance_score'] for leaf in leaf_data)
+
+            txtfile.write(f"VARIANCE STATISTICS:\n")
+            txtfile.write(f"  Average variance: {avg_variance:.2f}\n")
+            txtfile.write(f"  Maximum variance: {max_variance:.2f}\n")
+            txtfile.write(f"  Minimum variance: {min_variance:.2f}\n")
+            txtfile.write(f"  Complexity threshold: 100.0\n\n")
+
+        # Detailed node information
+        txtfile.write("DETAILED LEAF NODE INFORMATION:\n")
+        txtfile.write("-" * 80 + "\n")
+
+        current_scene = None
+        for leaf in leaf_data:
+            if current_scene != leaf['scene_number']:
+                current_scene = leaf['scene_number']
+                txtfile.write(f"\n--- SCENE {current_scene} ---\n")
+
+            txtfile.write(f"Node ID: {leaf['node_id']}\n")
+            txtfile.write(f"  Frames: {leaf['start_frame']} - {leaf['end_frame']} ({leaf['frame_count']} frames)\n")
+            txtfile.write(f"  Time: {leaf['start_time_seconds']:.2f}s - {leaf['end_time_seconds']:.2f}s ({leaf['duration_seconds']:.2f}s)\n")
+            txtfile.write(f"  Variance Score: {leaf['variance_score']:.2f}\n")
+            txtfile.write(f"  Complexity: {leaf['complexity_label']}\n")
+            txtfile.write("\n")
+
+        # Complex nodes requiring VLM annotation
+        complex_nodes_list = [leaf for leaf in leaf_data if leaf['is_complex']]
+        if complex_nodes_list:
+            txtfile.write("=" * 80 + "\n")
+            txtfile.write("COMPLEX NODES REQUIRING VLM ANNOTATION:\n")
+            txtfile.write("=" * 80 + "\n")
+
+            for leaf in complex_nodes_list:
+                txtfile.write(f"{leaf['node_id']}: Scene {leaf['scene_number']}, ")
+                txtfile.write(f"{leaf['start_time_seconds']:.2f}s-{leaf['end_time_seconds']:.2f}s, ")
+                txtfile.write(f"Variance={leaf['variance_score']:.2f}\n")
+
+    print(f"  -> Saved text report to: {txt_path}")
+
+    # Return data for use in visualizations
+    return leaf_data
+
+
 def create_embedding_visualization(all_scene_trees, all_variance_results, fps, output_dir="out_clips"):
     """
     Creates visualizations of HTD analysis results.
@@ -851,7 +979,8 @@ VLM Efficiency: {(1-complex_nodes/total_nodes)*100:.1f}%
                         'scene': scene_idx,
                         'complexity': all_labels[i],
                         'variance': all_variances[i],
-                        'duration': all_durations[i]
+                        'duration': all_durations[i],
+                        'node_id': all_node_ids[i]
                     })
                     break
 
@@ -862,9 +991,15 @@ VLM Efficiency: {(1-complex_nodes/total_nodes)*100:.1f}%
         color = 'red' if data['complexity'] == 'complex' else 'blue'
         alpha = 0.8 if data['complexity'] == 'complex' else 0.6
 
-        plt.barh(i, data['end_frame'] - data['start_frame'],
-                left=data['start_frame'], color=color, alpha=alpha,
-                height=0.8, edgecolor='black', linewidth=0.5)
+        bar = plt.barh(i, data['end_frame'] - data['start_frame'],
+                      left=data['start_frame'], color=color, alpha=alpha,
+                      height=0.8, edgecolor='black', linewidth=0.5)
+
+        # Add variance score as text on complex nodes
+        if data['complexity'] == 'complex':
+            bar_center = data['start_frame'] + (data['end_frame'] - data['start_frame']) / 2
+            plt.text(bar_center, i, f"V:{data['variance']:.1f}",
+                    fontsize=8, ha='center', va='center', weight='bold', color='white')
 
         # Add scene labels
         if i == 0 or timeline_data[i-1]['scene'] != data['scene']:
@@ -873,13 +1008,13 @@ VLM Efficiency: {(1-complex_nodes/total_nodes)*100:.1f}%
 
     plt.xlabel('Frame Number')
     plt.ylabel('Leaf Node Index')
-    plt.title('HTD Timeline: Complexity Distribution Across Video\n(Red=Complex, Blue=Simple)')
+    plt.title('HTD Timeline: Complexity Distribution Across Video\n(Red=Complex with Variance, Blue=Simple)')
     plt.grid(True, alpha=0.3, axis='x')
 
     # Add legend
     from matplotlib.patches import Patch
     legend_elements = [
-        Patch(facecolor='red', alpha=0.8, label=f'Complex nodes ({complex_nodes})'),
+        Patch(facecolor='red', alpha=0.8, label=f'Complex nodes ({complex_nodes}) - V:score shown'),
         Patch(facecolor='blue', alpha=0.6, label=f'Simple nodes ({simple_nodes})')
     ]
     plt.legend(handles=legend_elements, loc='upper right')
@@ -890,6 +1025,96 @@ VLM Efficiency: {(1-complex_nodes/total_nodes)*100:.1f}%
     timeline_path = os.path.join(output_dir, "htd_timeline.png")
     plt.savefig(timeline_path, dpi=300, bbox_inches='tight')
     print(f"  -> Saved HTD timeline to: {timeline_path}")
+
+    # Create detailed variance table visualization
+    plt.figure(figsize=(16, 10))
+
+    # Create a table showing top complex nodes
+    complex_nodes_data = [d for d in timeline_data if d['complexity'] == 'complex']
+    complex_nodes_data.sort(key=lambda x: x['variance'], reverse=True)
+
+    if complex_nodes_data:
+        # Show top 15 complex nodes or all if less than 15
+        top_complex = complex_nodes_data[:min(15, len(complex_nodes_data))]
+
+        # Prepare table data
+        table_data = []
+        headers = ['Rank', 'Node ID', 'Scene', 'Start Time', 'Duration', 'Variance', 'Frames']
+
+        for rank, node in enumerate(top_complex, 1):
+            table_data.append([
+                f"#{rank}",
+                node['node_id'],
+                f"S{node['scene']}",
+                f"{node['start_frame']/fps:.1f}s",
+                f"{node['duration']:.1f}s",
+                f"{node['variance']:.2f}",
+                f"{node['end_frame']-node['start_frame']}"
+            ])
+
+        # Create table
+        plt.axis('off')
+
+        # Create the table
+        table = plt.table(cellText=table_data,
+                         colLabels=headers,
+                         cellLoc='center',
+                         loc='center',
+                         bbox=[0.1, 0.3, 0.8, 0.6])
+
+        # Style the table
+        table.auto_set_font_size(False)
+        table.set_fontsize(10)
+        table.scale(1.2, 2)
+
+        # Color code by variance level
+        for i in range(1, len(table_data) + 1):
+            variance = float(table_data[i-1][5])
+            if variance > 200:
+                color = '#ff4444'  # High variance - red
+            elif variance > 150:
+                color = '#ff8844'  # Medium-high variance - orange
+            else:
+                color = '#ffaa44'  # Medium variance - light orange
+
+            for j in range(len(headers)):
+                table[(i, j)].set_facecolor(color)
+                table[(i, j)].set_alpha(0.7)
+
+        # Header styling
+        for j in range(len(headers)):
+            table[(0, j)].set_facecolor('#4444ff')
+            table[(0, j)].set_text_props(weight='bold', color='white')
+            table[(0, j)].set_alpha(0.8)
+
+        plt.title(f'Top {len(top_complex)} Complex Nodes Requiring VLM Annotation\n(Ranked by Variance Score)',
+                 fontsize=14, weight='bold', pad=20)
+
+        # Add summary text
+        summary = f"""
+Total Complex Nodes: {len(complex_nodes_data)}
+Showing Top: {len(top_complex)}
+Avg Variance: {sum(d['variance'] for d in complex_nodes_data)/len(complex_nodes_data):.2f}
+Max Variance: {max(d['variance'] for d in complex_nodes_data):.2f}
+
+Color Legend:
+🟥 High (>200)  🟧 Med-High (150-200)  🟨 Medium (100-150)
+        """
+
+        plt.text(0.1, 0.2, summary, transform=plt.gca().transAxes,
+                fontsize=10, verticalalignment='top', fontfamily='monospace',
+                bbox=dict(boxstyle='round', facecolor='lightblue', alpha=0.8))
+    else:
+        plt.text(0.5, 0.5, 'No complex nodes found requiring VLM annotation',
+                ha='center', va='center', fontsize=16, transform=plt.gca().transAxes)
+        plt.title('Complex Nodes Analysis', fontsize=14, weight='bold')
+
+    plt.tight_layout()
+
+    # Save detailed table
+    table_path = os.path.join(output_dir, "complex_nodes_table.png")
+    plt.savefig(table_path, dpi=300, bbox_inches='tight')
+    print(f"  -> Saved complex nodes table to: {table_path}")
 
     plt.close('all')  # Close all figures to free memory
 
@@ -1205,12 +1430,16 @@ def main(video_path, d_min=2.0, threshold_tau=100.0):
     
     # Create leaf node clips organized by tree structure
     create_leaf_clips_structure(video_path, scene_list, all_scene_trees, fps, clips_dir)
-    
+
+    # Create detailed CSV and text reports
+    leaf_data = create_detailed_report(all_scene_trees, scene_list, fps, clips_dir)
+
     # Create HTD analysis visualizations
     create_embedding_visualization(all_scene_trees, all_variance_results, fps, clips_dir)
     
     print(f"\n[INFO] All outputs saved to: {clips_dir}/")
     print(f"  -> Scene clips: {clips_dir}/scene_XXX/")
+    print(f"  -> Detailed reports: {clips_dir}/leaf_nodes_detailed_report.csv/.txt")
     print(f"  -> Visualizations: {clips_dir}/*.png")
     
     return all_scene_trees, all_variance_results, all_complex_nodes
