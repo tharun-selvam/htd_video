@@ -1,3 +1,9 @@
 out_clips/
 __pycache__/
 *.pyc
+*.mp4
+*.json
+*.log
+*.png
+*.csv
+*_report.txt

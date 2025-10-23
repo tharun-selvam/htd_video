@@ -1,0 +1,16 @@
+# Additional requirements for VLM annotation
+# Install with: pip install -r requirements_vlm.txt
+
+# Core VLM dependencies
+transformers>=4.37.0
+qwen-vl-utils
+accelerate
+torch>=2.0.0
+torchvision
+
+# Video processing (already in main requirements)
+# opencv-python
+# ffmpeg-python
+
+# Utilities
+Pillow
